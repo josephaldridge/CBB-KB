@@ -28,8 +28,16 @@ export async function PUT(req) {
     if (!isValidKB(body)) {
       return NextResponse.json({ error: "Invalid data shape" }, { status: 400 });
     }
-    const saved = await writeKB(body);
-    return NextResponse.json(saved);
+    // Every save carries the revision it was loaded from. If someone saved in the
+    // meantime, refuse instead of silently overwriting their work with a stale copy.
+    const current = await readKB();
+    const rev = Number(current.rev) || 0;
+    if ((Number(body.rev) || 0) !== rev) {
+      return NextResponse.json({ error: "Stale copy", latest: current }, { status: 409 });
+    }
+    body.rev = rev + 1;
+    await writeKB(body);
+    return NextResponse.json({ rev: body.rev });
   } catch (err) {
     return NextResponse.json(
       { error: "Could not save knowledge base", detail: String(err) },

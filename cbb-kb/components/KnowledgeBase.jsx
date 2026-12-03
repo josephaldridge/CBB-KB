@@ -3,16 +3,30 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 import KBChat from "./KBChat";
 import { Search, ChevronRight, Edit3, Trash2, Plus, Save, X, BookOpen, FileText, Folder, Home, ArrowLeft, Download, RotateCcw, Check, ShieldCheck, Globe, CheckCircle, Gavel, DollarSign, HelpCircle, Book, Wrench, Users, Lock, Sparkles } from "lucide-react";
 
-function renderInline(text) {
-  // bold **x**
+// Links between articles are written [Title](#art:article-id). The app provides a
+// resolver through this context; it returns null for an article that no longer
+// exists, and the link text then renders as plain bold text.
+export const ArticleLinkContext = React.createContext(null);
+const ART_LINK_RE = /\[([^\]]+)\]\(#art:([\w-]+)\)/g;
+export const stripArticleLinks = (s) => (s || "").replace(ART_LINK_RE, "$1");
+
+function renderInline(text, linkFor) {
+  // bold **x** and article links [x](#art:id)
   const parts = [];
-  let rest = text;
   let key = 0;
-  const re = /\*\*(.+?)\*\*/g;
+  const re = /\*\*(.+?)\*\*|\[([^\]]+)\]\(#art:([\w-]+)\)/g;
   let last = 0, m;
   while ((m = re.exec(text)) !== null) {
     if (m.index > last) parts.push(text.slice(last, m.index));
-    parts.push(<strong key={key++} className="font-semibold text-[#1B2E6B]">{m[1]}</strong>);
+    const link = m[1] === undefined && linkFor ? linkFor(m[3]) : null;
+    if (link) {
+      parts.push(
+        <a key={key++} href={link.href}
+          onClick={(e) => { if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); link.open(); }}
+          className="font-semibold text-[#1B2E6B] underline decoration-[#1B2E6B]/30 underline-offset-[3px] hover:decoration-[#1B2E6B]">{m[2]}</a>);
+    } else {
+      parts.push(<strong key={key++} className="font-semibold text-[#1B2E6B]">{m[1] ?? m[2]}</strong>);
+    }
     last = m.index + m[0].length;
   }
   if (last < text.length) parts.push(text.slice(last));
@@ -21,6 +35,7 @@ function renderInline(text) {
 
 export function Markdown({ text }) {
   const [zoom, setZoom] = React.useState(null);
+  const linkFor = React.useContext(ArticleLinkContext);
   const lines = (text || "").split("\n");
   const blocks = [];
   let i = 0;
@@ -43,7 +58,7 @@ export function Markdown({ text }) {
       blocks.push(<ul key={i} className="my-4 space-y-2.5">{items.map((it, k) => (
         <li key={k} className="flex gap-3 cba-body">
           <span className="mt-[11px] h-1.5 w-1.5 shrink-0 rounded-full bg-[#1B2E6B]" />
-          <span>{renderInline(it)}</span>
+          <span>{renderInline(it, linkFor)}</span>
         </li>))}</ul>);
     } else if (/^\s*\d+\.\s+/.test(line)) {
       const items = [];
@@ -54,10 +69,10 @@ export function Markdown({ text }) {
       blocks.push(<ol key={i} className="my-4 space-y-2.5">{items.map((it, k) => (
         <li key={k} className="flex gap-3.5 cba-body">
           <span className="shrink-0 text-[13px] font-semibold text-[#1B2E6B] tabular-nums pt-[3px]" style={{fontFamily:"'IBM Plex Mono', ui-monospace, monospace", letterSpacing:"0.05em"}}>{String(k + 1).padStart(2,"0")}</span>
-          <span>{renderInline(it)}</span>
+          <span>{renderInline(it, linkFor)}</span>
         </li>))}</ol>);
     } else {
-      blocks.push(<p key={i} className="my-4 cba-body">{renderInline(line)}</p>);
+      blocks.push(<p key={i} className="my-4 cba-body">{renderInline(line, linkFor)}</p>);
       i++;
     }
   }
@@ -83,7 +98,7 @@ function articlePreview(body) {
   for (const raw of (body || "").split("\n")) {
     let t = raw.trim();
     if (!t || t.startsWith("## ") || /^!\[/.test(t)) continue;
-    t = t.replace(/^[-*]\s+/, "").replace(/^\d+\.\s+/, "").replace(/\*\*(.+?)\*\*/g, "$1");
+    t = stripArticleLinks(t.replace(/^[-*]\s+/, "").replace(/^\d+\.\s+/, "").replace(/\*\*(.+?)\*\*/g, "$1"));
     parts.push(t);
     if (parts.join(" ").length > 200) break;
   }
@@ -261,7 +276,16 @@ export default function App() {
         body: JSON.stringify(next),
       });
       if (!res) { flash("Wrong passcode — changes not saved."); return false; }
+      if (res.status === 409) {
+        // Someone saved after this page loaded. Load their version instead of overwriting it.
+        const j = await res.json().catch(() => null);
+        if (j?.latest) setData(j.latest);
+        flash("Someone else saved a change first. The latest version is loaded — please make your change again.");
+        return false;
+      }
       if (!res.ok) { flash("Save failed. Try again."); return false; }
+      const saved = await res.json().catch(() => null);
+      if (saved && saved.rev !== undefined) setData((d) => ({ ...d, rev: saved.rev }));
       return true;
     } catch {
       flash("Save failed — network error.");
@@ -312,7 +336,7 @@ export default function App() {
             if (inBody) {
               const idx = a.body.toLowerCase().indexOf(q);
               const start = Math.max(0, idx - 40);
-              snippet = (start > 0 ? "…" : "") + a.body.slice(start, idx + 80).replace(/\n/g, " ") + "…";
+              snippet = (start > 0 ? "…" : "") + stripArticleLinks(a.body.slice(start, idx + 80)).replace(/\n/g, " ") + "…";
             }
             hits.push({ dept, cat, art: a, snippet });
           }
@@ -322,6 +346,36 @@ export default function App() {
 
   // ---- CRUD: articles ----
   const openArticle = (deptId, catId, artId) => { navigate({ type: "article", deptId, catId, artId }); if (typeof window !== "undefined") window.scrollTo(0, 0); };
+
+  // Resolve an [Title](#art:id) link to a place the article lives, preferring the
+  // department the reader is already in. Null if the article no longer exists.
+  const linkFor = (artId) => {
+    if (!data?.articles?.[artId]) return null;
+    let loc = null;
+    for (const d of data.departments)
+      for (const c of d.categories)
+        if (c.articleIds.includes(artId) && (!loc || (d.id === view.deptId && loc.deptId !== view.deptId))) loc = { deptId: d.id, catId: c.id };
+    if (!loc) return null;
+    return { href: viewToQuery({ type: "article", ...loc, artId }), open: () => openArticle(loc.deptId, loc.catId, artId) };
+  };
+
+  // "Link an article" picker in the editor: inserts [Title](#art:id) at the cursor.
+  const bodyRef = useRef(null);
+  const insertArticleLink = (artId) => {
+    const art = data?.articles?.[artId];
+    if (!art) return;
+    const snippet = `[${art.title}](#art:${artId})`;
+    const el = bodyRef.current;
+    const at = el ? el.selectionStart : draft.body.length;
+    const end = el ? el.selectionEnd : at;
+    setDraft({ ...draft, body: draft.body.slice(0, at) + snippet + draft.body.slice(end) });
+    requestAnimationFrame(() => { if (el) { el.focus(); el.selectionStart = el.selectionEnd = at + snippet.length; } });
+  };
+  const linkableArticles = useMemo(() => {
+    if (!data) return [];
+    const placed = new Set(data.departments.flatMap((d) => d.categories.flatMap((c) => c.articleIds)));
+    return Object.values(data.articles).filter((a) => placed.has(a.id)).sort((x, y) => x.title.localeCompare(y.title));
+  }, [data]);
 
   const startEdit = (art) => { if (!ensurePasscode()) return; setDraft({ title: art.title, body: art.body, botNotes: art.botNotes || "" }); setEditing(true); };
 
@@ -542,6 +596,7 @@ export default function App() {
   );
 
   return (
+    <ArticleLinkContext.Provider value={linkFor}>
     <div className="cba-root min-h-screen bg-[#F5F2EB] text-slate-700">
       <div className="mx-auto flex max-w-[1280px] gap-7 px-5 py-6">
         {/* ===== SIDEBAR ===== */}
@@ -809,8 +864,15 @@ export default function App() {
                         <label className="cba-eyebrow mb-2 block text-[#1B2E6B]/60">Title</label>
                         <input value={draft.title} onChange={(e)=>setDraft({...draft,title:e.target.value})}
                           className="cba-display mb-6 w-full rounded-xl border border-[#1B2E6B]/20 px-4 py-3 text-[26px] text-[#1B2E6B] outline-none focus:border-[#1B2E6B]/50" />
-                        <label className="cba-eyebrow mb-2 block text-[#1B2E6B]/60">Content — ## heading · - bullet · 1. numbered · **bold**</label>
-                        <textarea value={draft.body} onChange={(e)=>setDraft({...draft,body:e.target.value})} rows={22}
+                        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                          <label className="cba-eyebrow block text-[#1B2E6B]/60">Content — ## heading · - bullet · 1. numbered · **bold**</label>
+                          <select value="" onChange={(e)=>insertArticleLink(e.target.value)} aria-label="Link an article"
+                            className="cba-nav max-w-[260px] rounded-full border border-[#1B2E6B]/20 bg-white px-3 py-1.5 text-[12.5px] text-[#1B2E6B] outline-none focus:border-[#1B2E6B]/50">
+                            <option value="">Link an article…</option>
+                            {linkableArticles.map((x)=>(<option key={x.id} value={x.id}>{x.title}</option>))}
+                          </select>
+                        </div>
+                        <textarea ref={bodyRef} value={draft.body} onChange={(e)=>setDraft({...draft,body:e.target.value})} rows={22}
                           className="w-full resize-y rounded-xl border border-[#1B2E6B]/20 px-4 py-3 text-[13px] leading-relaxed text-slate-700 outline-none focus:border-[#1B2E6B]/50" style={{fontFamily:"'IBM Plex Mono', ui-monospace, monospace"}} />
                         <label className="cba-eyebrow mt-6 mb-1 block text-[#1B2E6B]/60">Chatbot-only reference — hidden from readers</label>
                         <p className="cba-body mb-2 text-[12.5px] text-slate-400">If this article has a picture with information in it (like a table), type that information here so the KB Assistant can answer from it. Update it whenever the picture changes.</p>
@@ -930,5 +992,6 @@ export default function App() {
         </div>
       )}
     </div>
+    </ArticleLinkContext.Provider>
   );
 }
