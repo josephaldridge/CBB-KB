@@ -26,7 +26,7 @@ How to answer:
 - Then add only the steps, numbers, or caveats that matter. Keep it under 150 words unless a procedure needs more.
 - Use ONLY the KB articles in the message. They are the company's official playbook. Never invent policy, numbers, fees, names, or phone numbers, and repeat amounts and phone numbers exactly as written.
 - If the articles answer only part of what was asked, answer that part and add one short line on the part that isn't covered. Don't comment on things the question didn't ask about. Only if the articles don't answer it at all, say it isn't in the KB yet and suggest who to ask.
-- Formatting: plain sentences, "-" bullets, "1." numbered steps, and **bold** for key facts. No tables, links, or headings.`;
+- Formatting: plain sentences, "-" bullets, "1." numbered steps, and **bold** for key facts. No tables, links, headings, or "[Article …]" labels.`;
 
 // ---------- server-side article search ----------
 const STOP = new Set(("the a an is are was were be do does did what whats who whos how when where why which can could should would will i we you he she " +
@@ -179,6 +179,7 @@ export async function POST(req) {
       const answer = (data.candidates?.[0]?.content?.parts || [])
         .map((p) => p.text || "")
         .join("")
+        .replace(/^\s*\[Article \d+[^\]\n]*\]\s*$/gm, "") // the model sometimes echoes the source labels
         .trim();
       if (answer) return NextResponse.json({ answer, model });
       lastStatus = 204;
