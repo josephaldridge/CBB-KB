@@ -110,6 +110,25 @@ function queryToView(search) {
   return { type: "home" };
 }
 
+// Editor passcode, remembered in this browser for PASS_TTL_MS after it last
+// saved successfully. Older plain-string values (no expiry) are discarded.
+const PASS_KEY = "cbb-kb-pass";
+const PASS_TTL_MS = 12 * 60 * 60 * 1000;
+function loadPass() {
+  try {
+    const v = JSON.parse(window.localStorage.getItem(PASS_KEY) || "null");
+    if (v && typeof v.code === "string" && v.exp > Date.now()) return v.code;
+    window.localStorage.removeItem(PASS_KEY);
+  } catch { try { window.localStorage.removeItem(PASS_KEY); } catch {} }
+  return "";
+}
+function storePass(code) {
+  try {
+    if (code) window.localStorage.setItem(PASS_KEY, JSON.stringify({ code, exp: Date.now() + PASS_TTL_MS }));
+    else window.localStorage.removeItem(PASS_KEY);
+  } catch {}
+}
+
 export default function App() {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -120,6 +139,8 @@ export default function App() {
   const [draft, setDraft] = useState({ title: "", body: "" });
   const [toast, setToast] = useState("");
   const [passcode, setPasscode] = useState("");
+  const passRef = useRef(""); // read by API calls, so a just-entered code is used immediately
+  const setPass = (code) => { passRef.current = code; setPasscode(code); };
   const [locked, setLocked] = useState(false);
   const [pinInput, setPinInput] = useState("");
   const [pinError, setPinError] = useState(false);
@@ -170,7 +191,7 @@ export default function App() {
       }
     })();
     // remember passcode locally so editors don't retype it every time
-    try { const p = window.localStorage.getItem("cbb-kb-pass"); if (p) setPasscode(p); } catch {}
+    setPass(loadPass());
   }, []);
 
   const tryUnlock = async () => {
@@ -210,17 +231,36 @@ export default function App() {
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
+  // Send an editor request. On a wrong passcode, forget it and ask again
+  // (up to 3 tries) so a typo never gets stuck. Returns null if the editor cancels.
+  const editorFetch = async (url, opts = {}) => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const res = await fetch(url, { ...opts, headers: { ...(opts.headers || {}), "x-kb-passcode": passRef.current } });
+      if (res.status !== 401) {
+        if (res.ok) storePass(passRef.current); // proven good: remember it (refreshes the expiry)
+        return res;
+      }
+      setPass(""); storePass("");
+      const entered = window.prompt("Wrong passcode. Re-enter the editor passcode:");
+      if (entered == null) return null;
+      setPass(entered.trim());
+    }
+    return null;
+  };
+
+  const lockEditing = () => { setPass(""); storePass(""); flash("Editing locked — you'll be asked for the passcode next time."); };
+
   // ---- persist whole doc to API (shared across everyone) ----
   const persist = async (next) => {
     setData(next); // optimistic
     setSaving(true);
     try {
-      const res = await fetch("/api/kb", {
+      const res = await editorFetch("/api/kb", {
         method: "PUT",
-        headers: { "Content-Type": "application/json", "x-kb-passcode": passcode },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify(next),
       });
-      if (res.status === 401) { flash("Wrong passcode — changes not saved."); return false; }
+      if (!res) { flash("Wrong passcode — changes not saved."); return false; }
       if (!res.ok) { flash("Save failed. Try again."); return false; }
       return true;
     } catch {
@@ -231,13 +271,12 @@ export default function App() {
     }
   };
 
-  // Ask for the edit passcode once, cache it.
+  // Ask for the edit passcode once. It's only remembered after a save proves it right.
   const ensurePasscode = () => {
-    if (passcode) return true;
+    if (passRef.current) return true;
     const entered = window.prompt("Enter the editor passcode to make changes:");
-    if (entered == null) return false;
-    setPasscode(entered);
-    try { window.localStorage.setItem("cbb-kb-pass", entered); } catch {}
+    if (entered == null || !entered.trim()) return false;
+    setPass(entered.trim());
     return true;
   };
 
@@ -435,8 +474,8 @@ export default function App() {
     if (!ensurePasscode()) return;
     setSaving(true);
     try {
-      const res = await fetch("/api/kb/reset", { method: "POST", headers: { "x-kb-passcode": passcode } });
-      if (res.status === 401) { flash("Wrong passcode."); return; }
+      const res = await editorFetch("/api/kb/reset", { method: "POST" });
+      if (!res) { flash("Wrong passcode."); return; }
       if (!res.ok) { flash("Reset failed."); return; }
       setData(await res.json());
       navigate({ type: "home" });
@@ -562,6 +601,7 @@ export default function App() {
             <button onClick={openWizard} title="New article (KB Wizard)" className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-[#1B2E6B]/12 bg-[#1B2E6B] text-white shadow-sm hover:bg-[#24408f]"><Plus className="h-4 w-4" /></button>
             <button onClick={exportJSON} title="Export backup" className="hidden sm:grid h-11 w-11 shrink-0 place-items-center rounded-full border border-[#1B2E6B]/12 bg-white text-slate-500 shadow-sm hover:text-[#1B2E6B]"><Download className="h-4 w-4" /></button>
             <button onClick={() => { if (confirm("Reset all guides to the original content? Your edits will be lost.")) resetAll(); }} title="Reset" className="hidden sm:grid h-11 w-11 shrink-0 place-items-center rounded-full border border-[#1B2E6B]/12 bg-white text-slate-500 shadow-sm hover:text-[#1B2E6B]"><RotateCcw className="h-4 w-4" /></button>
+            {passcode && <button onClick={lockEditing} title="Lock editing (forget the editor passcode)" aria-label="Lock editing" className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-[#1B2E6B]/12 bg-white text-slate-500 shadow-sm hover:text-[#1B2E6B]"><Lock className="h-4 w-4" /></button>}
           </div>
 
           {/* SEARCH RESULTS */}
